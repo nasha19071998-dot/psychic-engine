@@ -135,6 +135,11 @@
             background: #fff;
             min-height: 0;
             max-height: calc(100vh - 80px);
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+            -moz-user-select: none;
+            -ms-user-select: none;
         }
 
         #timeline-container {
@@ -184,6 +189,9 @@
             cursor: grab;
             box-shadow: inset 0 0 8px rgba(74, 144, 226, 0.3);
             z-index: 5;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
         }
 
         #timeline-range:active {
@@ -287,6 +295,9 @@
             cursor: grab;
             z-index: 10;
             box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
         }
 
         .timeline-handle:hover {
@@ -1125,6 +1136,9 @@
                 }
             });
 
+            // Touch support for network canvas
+            setupNetworkTouchSupport(networkContainer);
+
             // Apply dark mode colors if dark mode is already enabled
             if (document.body.classList.contains('dark-mode')) {
                 network.setOptions({
@@ -1242,7 +1256,202 @@
             document.addEventListener('touchmove', handleDrag);
             document.addEventListener('touchend', stopDrag);
         }
-        
+
+        function setupNetworkTouchSupport(container) {
+            let touchStartTime = 0;
+            let touchStartPos = null;
+            let longPressTimer = null;
+            let lastTouchEnd = 0;
+            let touchStartDistance = 0;
+            let lastScale = 1;
+            let isPinching = false;
+            let touchedNode = null;
+
+            // Get distance between two touch points
+            function getTouchDistance(touches) {
+                const dx = touches[0].clientX - touches[1].clientX;
+                const dy = touches[0].clientY - touches[1].clientY;
+                return Math.sqrt(dx * dx + dy * dy);
+            }
+
+            // Get center point between two touches
+            function getTouchCenter(touches) {
+                return {
+                    x: (touches[0].clientX + touches[1].clientX) / 2,
+                    y: (touches[0].clientY + touches[1].clientY) / 2
+                };
+            }
+
+            // Handle touch start
+            container.addEventListener('touchstart', function(e) {
+                const touch = e.touches[0];
+                touchStartTime = Date.now();
+                touchStartPos = { x: touch.clientX, y: touch.clientY };
+
+                // Handle single touch
+                if (e.touches.length === 1) {
+                    // Get canvas position
+                    const canvasPos = network.DOMtoCanvas({
+                        x: touch.clientX - container.getBoundingClientRect().left,
+                        y: touch.clientY - container.getBoundingClientRect().top
+                    });
+
+                    // Check if touch is on a node
+                    const nodeId = network.getNodeAt({
+                        x: touch.clientX - container.getBoundingClientRect().left,
+                        y: touch.clientY - container.getBoundingClientRect().top
+                    });
+
+                    if (nodeId) {
+                        touchedNode = allNodesData.find(n => n.id === nodeId);
+
+                        // Set up long press timer for tooltip
+                        longPressTimer = setTimeout(function() {
+                            if (touchedNode) {
+                                // Show tooltip on long press
+                                const tooltip = document.getElementById('node-tooltip');
+                                tooltip.innerHTML = '<strong>' + touchedNode.label + '</strong>';
+                                tooltip.style.display = 'block';
+                                tooltip.style.left = (touch.clientX + 15) + 'px';
+                                tooltip.style.top = (touch.clientY + 15) + 'px';
+
+                                // Vibrate if supported
+                                if (navigator.vibrate) {
+                                    navigator.vibrate(50);
+                                }
+                            }
+                        }, 500); // 500ms for long press
+                    }
+                }
+                // Handle pinch zoom start
+                else if (e.touches.length === 2) {
+                    clearTimeout(longPressTimer);
+                    isPinching = true;
+                    touchStartDistance = getTouchDistance(e.touches);
+                    lastScale = network.getScale();
+                }
+            }, { passive: false });
+
+            // Handle touch move
+            container.addEventListener('touchmove', function(e) {
+                // Prevent scrolling when touching the network
+                e.preventDefault();
+
+                // Handle pinch zoom
+                if (e.touches.length === 2 && isPinching) {
+                    const currentDistance = getTouchDistance(e.touches);
+                    const center = getTouchCenter(e.touches);
+
+                    // Calculate scale change
+                    const scaleChange = currentDistance / touchStartDistance;
+                    const newScale = lastScale * scaleChange;
+
+                    // Apply zoom with limits
+                    const clampedScale = Math.max(0.1, Math.min(10, newScale));
+
+                    // Get canvas position of center point
+                    const rect = container.getBoundingClientRect();
+                    const canvasPos = network.DOMtoCanvas({
+                        x: center.x - rect.left,
+                        y: center.y - rect.top
+                    });
+
+                    // Zoom to the center point
+                    network.moveTo({
+                        position: canvasPos,
+                        scale: clampedScale
+                    });
+                }
+                // Handle single touch move (cancel long press if moved)
+                else if (e.touches.length === 1 && touchStartPos) {
+                    const touch = e.touches[0];
+                    const dx = touch.clientX - touchStartPos.x;
+                    const dy = touch.clientY - touchStartPos.y;
+                    const distance = Math.sqrt(dx * dx + dy * dy);
+
+                    // Cancel long press if finger moved more than 10px
+                    if (distance > 10) {
+                        clearTimeout(longPressTimer);
+                        touchedNode = null;
+
+                        // Hide tooltip if showing
+                        const tooltip = document.getElementById('node-tooltip');
+                        tooltip.style.display = 'none';
+                    }
+                }
+            }, { passive: false });
+
+            // Handle touch end
+            container.addEventListener('touchend', function(e) {
+                clearTimeout(longPressTimer);
+
+                // Handle tap (quick touch)
+                if (e.changedTouches.length === 1 && !isPinching) {
+                    const touchDuration = Date.now() - touchStartTime;
+                    const touch = e.changedTouches[0];
+
+                    // Only process as tap if touch was quick (< 300ms) and didn't move much
+                    if (touchDuration < 300 && touchStartPos) {
+                        const dx = touch.clientX - touchStartPos.x;
+                        const dy = touch.clientY - touchStartPos.y;
+                        const distance = Math.sqrt(dx * dx + dy * dy);
+
+                        if (distance < 10) {
+                            // Check for double tap
+                            const now = Date.now();
+                            const timeSinceLastTouch = now - lastTouchEnd;
+                            lastTouchEnd = now;
+
+                            if (timeSinceLastTouch < 300) {
+                                // Double tap detected - fit network to screen
+                                fitNetwork();
+                            } else {
+                                // Single tap - select node or deselect
+                                const nodeId = network.getNodeAt({
+                                    x: touch.clientX - container.getBoundingClientRect().left,
+                                    y: touch.clientY - container.getBoundingClientRect().top
+                                });
+
+                                if (nodeId) {
+                                    const node = allNodesData.find(n => n.id === nodeId);
+                                    if (node) {
+                                        showNodeInfo(node);
+                                        network.selectNodes([nodeId]);
+                                    }
+                                } else {
+                                    closeNodeInfo();
+                                    network.unselectAll();
+                                }
+                            }
+                        }
+                    }
+
+                    // Hide tooltip
+                    const tooltip = document.getElementById('node-tooltip');
+                    tooltip.style.display = 'none';
+                }
+
+                // Reset pinch state
+                if (e.touches.length < 2) {
+                    isPinching = false;
+                }
+
+                touchedNode = null;
+                touchStartPos = null;
+            }, { passive: false });
+
+            // Handle touch cancel
+            container.addEventListener('touchcancel', function(e) {
+                clearTimeout(longPressTimer);
+                isPinching = false;
+                touchedNode = null;
+                touchStartPos = null;
+
+                const tooltip = document.getElementById('node-tooltip');
+                tooltip.style.display = 'none';
+            }, { passive: false });
+        }
+
         function updateHandlePositions() {
             const startHandle = document.getElementById('timeline-handle-start');
             const endHandle = document.getElementById('timeline-handle-end');
